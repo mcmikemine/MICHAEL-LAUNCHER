@@ -2,7 +2,7 @@
 
 **Michael Launcher** is a lightweight, high-performance, and secure custom Minecraft launcher. It allows users to instantly choose between a clean **Vanilla** game or a fully optimized **Fabric** modded environment.
 
-This project is open-source and distributed under the **MIT License**.
+This project is open-source and distributed under the **AGPL-3.0 License**.
 
 ## ✨ Features
 
