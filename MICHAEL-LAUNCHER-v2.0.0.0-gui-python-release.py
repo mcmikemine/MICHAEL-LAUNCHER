@@ -28,6 +28,12 @@ if len(sys.argv) > 2 and sys.argv[1] == "--run-game":
     runpy.run_path(sys.argv[2])
     sys.exit()
 
+# --- ХЕЛПЕР: запуск процесса без окна на Windows, обычный на macOS/Linux ---
+def run_hidden(cmd, **kwargs):
+    if SYSTEM == "Windows":
+        kwargs.setdefault("creationflags", getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    return subprocess.run(cmd, **kwargs)
+
 # --- ПРИНУДИТЕЛЬНО СКРЫВАЕМ КОНСОЛЬ ЛАУНЧЕРА ---
 if SYSTEM == "Windows":
     try:
@@ -38,19 +44,46 @@ if SYSTEM == "Windows":
         pass
 
 # ==================== АВТОУСТАНОВКА БИБЛИОТЕК ====================
+REQUIRED_LIBS = ["requests", "minecraft-launcher-lib", "customtkinter", "mcauth3", "Pillow", "chess"]
+OPTIONAL_LIBS = ["ursina"]
+
+def check_tkinter():
+    try:
+        import tkinter  # noqa
+        return True
+    except ImportError:
+        print("[Setup] Не найден tkinter. Установите:")
+        print("  Ubuntu/Debian: sudo apt install python3-tk")
+        print("  Fedora:        sudo dnf install python3-tkinter")
+        print("  Arch:          sudo pacman -S tk")
+        print("  macOS (brew):  brew install python-tk")
+        print("  Windows:       переустановите Python с галочкой 'tcl/tk and IDLE'")
+        return False
+
+def _import_lib(lib):
+    try:
+        if lib == "opencv-python": __import__("cv2")
+        elif lib == "Pillow": __import__("PIL")
+        elif lib == "chess": __import__("chess")
+        else: __import__(lib.replace("-", "_"))
+        return True
+    except ImportError:
+        return False
+
 def ensure_dependencies():
-    missing = []
-    for lib in ["requests", "minecraft-launcher-lib", "customtkinter", "mcauth3", "ursina", "Pillow", "ffpyplayer", "opencv-python", "chess"]:
-        try:
-            if lib == "opencv-python": __import__("cv2")
-            elif lib == "Pillow": __import__("PIL")
-            elif lib == "ffpyplayer": __import__("ffpyplayer")
-            elif lib == "chess": __import__("chess")
-            else: __import__(lib.replace("-", "_"))
-        except ImportError:
-            missing.append(lib)
-    
-    if not missing: return
+    if getattr(sys, 'frozen', False):
+        return
+
+    if not check_tkinter():
+        input("Нажмите Enter, чтобы выйти...")
+        sys.exit(1)
+
+    missing_required = [l for l in REQUIRED_LIBS if not _import_lib(l)]
+    missing_optional = [l for l in OPTIONAL_LIBS if not _import_lib(l)]
+    missing = missing_required + missing_optional
+
+    if not missing:
+        return
 
     if SYSTEM == "Windows":
         try:
@@ -59,22 +92,34 @@ def ensure_dependencies():
         except: pass
 
     print(f"[Setup] Установка библиотек: {', '.join(missing)}... (Подождите)")
-    
-    if getattr(sys, 'frozen', False):
-        python_exe = shutil.which("python") or shutil.which("python3") or shutil.which("py")
-        pip_base = [python_exe, "-m", "pip"] if python_exe else ["pip"]
-    else:
-        pip_base = [sys.executable, "-m", "pip"]
 
-    try:
-        # Скрываем консоль при установке
+    pip_base = [sys.executable, "-m", "pip"]
+
+    def _run_pip(args):
         flags = subprocess.CREATE_NO_WINDOW if SYSTEM == "Windows" else 0
-        subprocess.run(pip_base + ["install", "--upgrade"] + missing, check=True, creationflags=flags)
-    except Exception as e:
-        print(f"[ERROR] Ошибка установки: {e}")
-        input("Нажмите Enter, чтобы выйти...")
-        sys.exit(1)
-        
+        try:
+            subprocess.run(pip_base + args, check=True, creationflags=flags)
+            return True
+        except subprocess.CalledProcessError:
+            # PEP 668 (Ubuntu 23.04+/Debian 12+/Homebrew Python): пробуем --user
+            try:
+                subprocess.run(pip_base + args + ["--user"], check=True, creationflags=flags)
+                return True
+            except subprocess.CalledProcessError:
+                return False
+
+    # Обязательные — по одному, чтобы видеть, какая именно упала
+    for lib in missing_required:
+        if not _run_pip(["install", "--upgrade", lib]):
+            print(f"[ERROR] Не удалось установить обязательную библиотеку: {lib}")
+            input("Нажмите Enter, чтобы выйти...")
+            sys.exit(1)
+
+    # Опциональные — не роняем лаунчер
+    for lib in missing_optional:
+        if not _run_pip(["install", "--upgrade", lib]):
+            print(f"[Setup] Не удалось установить {lib}, пропускаем (игра 'Зацеперы' может не работать)")
+
     if SYSTEM == "Windows":
         try:
             whnd = ctypes.windll.kernel32.GetConsoleWindow()
@@ -91,17 +136,10 @@ try:
     import minecraft_launcher_lib
     import mcauth3
     from PIL import Image, ImageTk, ImageDraw
-    import cv2
     import chess
 except ImportError as e:
     print(f"[ERROR] Ошибка импорта: {e}")
     sys.exit(1)
-
-try:
-    from ffpyplayer.player import MediaPlayer
-    HAS_AUDIO = True
-except ImportError:
-    HAS_AUDIO = False
 
 try:
     from minecraft_launcher_lib import neoforge as neoforge_lib
@@ -190,11 +228,30 @@ def setup_minecraft_font():
                 with open(FONT_FILE, "wb") as f: f.write(r.content)
         except Exception: pass
 
-    if os.path.exists(FONT_FILE) and SYSTEM == "Windows":
-        try:
-            ctypes.windll.gdi32.AddFontResourceW(FONT_FILE)
-            return "Minecraft"
-        except Exception: pass
+    if os.path.exists(FONT_FILE):
+        if SYSTEM == "Windows":
+            try:
+                ctypes.windll.gdi32.AddFontResourceW(FONT_FILE)
+                return "Minecraft"
+            except Exception: pass
+        elif SYSTEM == "Darwin":
+            try:
+                fonts_dir = os.path.expanduser("~/Library/Fonts")
+                os.makedirs(fonts_dir, exist_ok=True)
+                shutil.copy(FONT_FILE, os.path.join(fonts_dir, "minecraft.ttf"))
+                return "Minecraft"
+            except Exception: pass
+        else:
+            try:
+                fonts_dir = os.path.expanduser("~/.local/share/fonts")
+                os.makedirs(fonts_dir, exist_ok=True)
+                shutil.copy(FONT_FILE, os.path.join(fonts_dir, "minecraft.ttf"))
+                subprocess.run(["fc-cache", "-f"], check=False)
+                return "Minecraft"
+            except Exception: pass
+
+    if SYSTEM == "Darwin": return "Helvetica"
+    elif SYSTEM == "Linux": return "DejaVu Sans"
     return "Segoe UI"
 
 FONT_FAMILY = setup_minecraft_font()
@@ -245,83 +302,6 @@ def apply_mirror_patch():
     requests.get = patched_get
 
 apply_mirror_patch()
-
-# ==================== ВИДЕО-ЗАСТАВКА ====================
-def play_intro_video():
-    video_url = "https://mcmikemine.github.io/intro.mp4"
-    local_video = os.path.join(BASE_DIR, "intro.mp4")
-    
-    try:
-        splash = ctk.CTkToplevel()
-        splash.title("Загрузка...")
-        splash.geometry("800x450")
-        splash.overrideredirect(True)
-        splash.configure(fg_color="#f7f9fa")
-        
-        sw, sh = splash.winfo_screenwidth(), splash.winfo_screenheight()
-        splash.geometry(f"800x450+{(sw // 2) - 400}+{(sh // 2) - 225}")
-        
-        lbl = ctk.CTkLabel(splash, text="", font=(FONT_FAMILY, 20), text_color="#1a365d")
-        lbl.pack(expand=True, fill="both")
-        
-        btn_skip = ctk.CTkButton(splash, text="ПРОПУСТИТЬ", font=(FONT_FAMILY, 11), width=120, fg_color="#edf2f7", text_color="#000", hover_color="#cbd5e0", corner_radius=0, border_width=1, border_color="#4a5568", command=splash.destroy)
-        btn_skip.place(relx=0.9, rely=0.9, anchor="center")
-        splash.update()
-    except Exception: return
-
-    if not os.path.exists(local_video) or os.path.getsize(local_video) < 10000:
-        lbl.configure(text="Скачивание видео...")
-        splash.update()
-        try:
-            r = requests.get(video_url, stream=True, timeout=15)
-            r.raise_for_status()
-            with open(local_video, 'wb') as f:
-                for chunk in r.iter_content(chunk_size=8192): f.write(chunk)
-        except Exception as e:
-            if splash.winfo_exists(): splash.destroy()
-            return
-
-    if not splash.winfo_exists(): return
-    lbl.configure(text="")
-
-    try:
-        if HAS_AUDIO:
-            player = MediaPlayer(local_video, out_fmt='rgb24')
-            player.set_volume(1.0)
-            def update_frame_audio():
-                if not splash.winfo_exists():
-                    player.close_player()
-                    return
-                frame, val = player.get_frame()
-                if val == 'eof' or frame is None:
-                    if val == 'eof':
-                        player.close_player()
-                        splash.destroy()
-                        return
-                else:
-                    img_obj, pts = frame
-                    byte_array = img_obj.to_bytearray()[0]
-                    pil_img = Image.frombytes("RGB", img_obj.get_size(), byte_array).resize((800, 450), Image.Resampling.LANCZOS)
-                    ctk_img = ctk.CTkImage(light_image=pil_img, dark_image=pil_img, size=(800, 450))
-                    lbl.configure(image=ctk_img)
-                splash.after(15, update_frame_audio)
-            update_frame_audio()
-        else:
-            cap = cv2.VideoCapture(local_video)
-            def update_frame_no_audio():
-                ret, frame = cap.read()
-                if ret and splash.winfo_exists():
-                    cv2image = cv2.cvtColor(frame, cv2.COLOR_BGR2RGBA)
-                    img = Image.fromarray(cv2image).resize((800, 450), Image.Resampling.LANCZOS)
-                    ctk_img = ctk.CTkImage(light_image=img, dark_image=img, size=(800, 450))
-                    lbl.configure(image=ctk_img)
-                    splash.after(30, update_frame_no_audio)
-                else:
-                    cap.release()
-                    if splash.winfo_exists(): splash.destroy()
-            update_frame_no_audio()
-    except Exception as e:
-        if splash.winfo_exists(): splash.destroy()
 
 # ==================== АВАТАРКА ====================
 def get_custom_avatar():
@@ -585,15 +565,19 @@ def update():
                 return
 
     if MODE in ["host", "join"]:
-        for pid, data in remote_players.items():
-            if pid not in other_players:
-                other_players[pid] = create_humanoid(torso_color=color.blue, head_color=color.yellow, leg_color=color.green)
-            other_players[pid].position = (data['x'], data['y'], data['z'])
-        if MODE == "join" and client_socket:
+        # Хост тоже шлёт свою позицию
+        if MODE == "host":
+            my_data = {'type': 'move', 'id': player_id, 'x': player.x, 'y': player.y, 'z': player.z}
+            broadcast_to_all(my_data)
+        elif MODE == "join" and client_socket:
             try:
                 my_data = {'type': 'move', 'id': player_id, 'x': player.x, 'y': player.y, 'z': player.z}
                 client_socket.sendall(json.dumps(my_data).encode('utf-8'))
             except: pass
+        for pid, data in remote_players.items():
+            if pid not in other_players:
+                other_players[pid] = create_humanoid(torso_color=color.blue, head_color=color.yellow, leg_color=color.green)
+            other_players[pid].position = (data['x'], data['y'], data['z'])
 
     score += time.dt * 10
     score_text.text = f'Счет: {int(score)}'
@@ -622,12 +606,11 @@ app.run()
     with open(game_file, "w", encoding="utf-8") as f: f.write(game_code)
     
     app.withdraw()
-    creationflags = subprocess.CREATE_NO_WINDOW if SYSTEM == "Windows" else 0
     try: 
         if getattr(sys, 'frozen', False):
-            subprocess.run([sys.executable, "--run-game", game_file], creationflags=creationflags)
+            run_hidden([sys.executable, "--run-game", game_file])
         else:
-            subprocess.run([sys.executable, game_file], creationflags=creationflags)
+            run_hidden([sys.executable, game_file])
     except Exception as e: 
         messagebox.showerror("Ошибка игры", f"Не удалось запустить игру: {e}")
     app.deiconify()
@@ -913,8 +896,13 @@ class MichaelLauncher(ctk.CTk):
         self.geometry("850x750")
         self.resizable(True, True)
         
-        if SYSTEM == "Windows": self.state('zoomed')
-        else: self.attributes('-zoomed', True)
+        try:
+            self.state('zoomed')
+        except Exception:
+            try:
+                self.attributes('-zoomed', True)
+            except Exception:
+                pass
             
         self.auth_data = None
         self.versions = FALLBACK_VERSIONS
@@ -1233,8 +1221,7 @@ class MichaelLauncher(ctk.CTk):
             self.set_status(STRINGS[CURRENT_LANG]["status_launching"])
             options = {"username": user, "uuid": uuid, "token": token, "jvmArguments": java_args}
             cmd = minecraft_launcher_lib.command.get_minecraft_command(target_ver, GAME_DIR, options)
-            creationflags = subprocess.CREATE_NO_WINDOW if SYSTEM == "Windows" else 0
-            subprocess.run(cmd, creationflags=creationflags)
+            run_hidden(cmd)
         except Exception as e: messagebox.showerror("Error", str(e))
         finally:
             self.btn_play.configure(state="normal")
@@ -1251,14 +1238,4 @@ if __name__ == "__main__":
     ctk.set_default_color_theme("blue")
     
     app = MichaelLauncher()
-    app.withdraw() 
-    play_intro_video()
-    
-    def wait_for_intro():
-        if any(widget.winfo_exists() for widget in app.winfo_children() if isinstance(widget, ctk.CTkToplevel)):
-            app.after(500, wait_for_intro)
-        else:
-            app.deiconify()
-            
-    app.after(100, wait_for_intro)
     app.mainloop()
